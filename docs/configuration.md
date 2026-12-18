@@ -30,11 +30,12 @@ Keys live only in the Worker. Change models here; change keys in `/admin`.
 models:
   allowed: [opencode-go/*]       # wildcards allowed; repositories cannot pick anything else
 triage:
-  model: opencode-go/muse-spark-1.3-contributor
+  model: opencode-go/deepseek-v4.1-flash
 ```
 
 Model names use OpenCode's `provider/model` form, with an optional `#variant`. Save the provider's key
 in `/admin`: pick the provider, or pick **Other** and enter the variable OpenCode reads for it.
+For DeepSeek on OpenCode Go, enable **Global** in **Settings → Privacy → Regions**.
 
 ## Routes
 
@@ -49,13 +50,13 @@ routes:
     action: security-notice        # posts security_notice, asking for a private report
   - when: { kind: [question] }
     action: reply
-    model: opencode-go/muse-spark-1.3-contributor
+    model: opencode-go/deepseek-v4.1-flash
   - when: { kind: [bug], size: [large] }
     action: fix
-    model: opencode-go/deepseek-v4.1-flash
+    model: opencode-go/deepseek-v4-pro
   - when: { kind: [bug, feature, docs] }
     action: fix
-    model: opencode-go/muse-spark-1.3-contributor
+    model: opencode-go/deepseek-v4.1-flash
 ```
 
 Kinds: `bug`, `feature`, `docs`, `question`, `spam`, `security`. Sizes: `small`, `medium`, `large`.
@@ -65,7 +66,7 @@ Actions: `fix`, `reply`, `ignore`, `security-notice`. An issue that matches no r
 
 ```yaml
 review:
-  model: opencode-go/muse-spark-1.3-contributor
+  model: opencode-go/deepseek-v4.1-flash
   checks: ["bun install --frozen-lockfile", "bun run typecheck", "bun test"]
   image: node:22-bookworm         # container image for checks
   on_push: true                   # follow-up reviews of new commits
