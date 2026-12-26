@@ -7,8 +7,9 @@ import { Bridge, type Live, parseSteps, type Step as PlanStep } from "./lib/brid
 import { type Extra, type Kind, parseTriage, route } from "./lib/config";
 import { requestCredentials } from "./lib/credentials";
 import { extraSlug } from "./lib/extras";
+import { installOpencode } from "./lib/install";
 import { type AgentTask, LIVE_DIR, LIVE_SHIM, LIVE_SOCKET, PROJECT_CONFIG, sandboxConfig } from "./lib/opencode";
-import { docker, openSession } from "./lib/sandbox";
+import { docker, openSession, type Run } from "./lib/sandbox";
 import { dropEscapingLinks } from "./lib/links";
 import { buildPatch } from "./lib/patch";
 import { leaksKey, type ProviderProblem, providerProblem } from "./lib/provider";
@@ -31,6 +32,7 @@ const liveDir = join(temp, "live");
 const bridgeDir = join(temp, "live-bridge");
 // All live setups share this, so plan.yml's 60 minutes cover them and the agent's own timeout.
 const LIVE_SETUP_BUDGET = 15 * 60_000;
+const toolDir = join(temp, "opencode");
 const uid = process.getuid?.() ?? 1000;
 const gid = process.getgid?.() ?? 1000;
 /** Why each interactive extra has no live container, shown to the model. */
@@ -59,7 +61,12 @@ function prompt(step: Step): string {
   const read = (name: string) => readFileSync(join(env("TIDY_ROOT"), "prompts", `${name}.md`), "utf8");
   // Triage and plan only answer with JSON, so they need no writing style.
   const name = step.task === "plan" && live ? "plan-live" : step.task;
-  const text = step.task === "triage" || step.task === "plan" ? read(name) : `${read(step.task)}\n${read("style")}`;
+  const text = [
+    read(name),
+    ...(step.task === "triage" || step.task === "plan" ? [] : [read("style")]),
+    // Without this, models try a shell first, and one gave up on its result when that was blocked.
+    ...(step.shell ? [] : ["You have no shell tool: write /tidy/out/result.json with your file-writing tool, not with `cat` or `echo`.\n"]),
+  ].join("\n");
   const extras = meta.config.review.extras
     .filter((extra) => meta.extras.includes(extra.name) && (live || !extra.interactive))
     .map((extra) => `### ${extra.name}\n\n${describeExtra(extra)}\n\n${extra.instructions}`)
@@ -72,7 +79,7 @@ function prompt(step: Step): string {
     .replaceAll(
       "{{followup}}",
       meta.followUp
-        ? "This is a follow-up review. /tidy/context/previous.md is your last review of this pull request, and diff.patch shows only the commits pushed since then. Put earlier findings these commits resolved in \"fixed\", and what is still open or new in \"findings\"."
+        ? "This is a follow-up review. /tidy/context/previous.md is your last review of this pull request, and diff.patch shows only what was pushed since then, without changes merged in from the base branch. Put earlier findings these commits resolved in \"fixed\", and what is still open or new in \"findings\"."
         : "",
     );
 }
@@ -138,17 +145,16 @@ function prepareSandbox(step: Step): { work: string; stash: string } {
   return { work, stash };
 }
 
-/** Runs OpenCode and returns its output, which is printed too. */
-async function runContainer(step: Step, work: string): Promise<string> {
+/** Runs OpenCode and returns how it ended with its output, which is printed too. */
+async function runContainer(step: Step, work: string): Promise<Run> {
   // The key file lives outside every mount and is deleted as soon as the container exits.
   const keyFile = join(temp, `keys-${process.pid}.env`);
   writeFileSync(keyFile, Object.entries(keys).map(([name, value]) => `${name}=${value}`).join("\n") + "\n");
   chmodSync(keyFile, 0o600);
-  const install = step.shell ? '"@opencode/cli@$OPENCODE_VERSION" bun' : '"@opencode/cli@$OPENCODE_VERSION"';
   const script = [
     "set -e",
     'mkdir -p "$HOME"',
-    `npm install --global --no-fund --no-audit --loglevel=error ${install} > /dev/null`,
+    ...(step.shell ? ["npm install --global --no-fund --no-audit --loglevel=error bun > /dev/null"] : []),
     'exec opencode run --standalone --auto -m "$MODEL" "$(cat /tidy/context/prompt.md)"',
   ].join("\n");
   const readOnly = step.task === "fix" ? "" : ":ro";
@@ -163,15 +169,16 @@ async function runContainer(step: Step, work: string): Promise<string> {
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--pids-limit", "2048", "--memory", "8g",
         "--env-file", keyFile,
-        "-e", "HOME=/tmp/home", "-e", "NPM_CONFIG_PREFIX=/tmp/npm", "-e", "PATH=/tmp/npm/bin:/usr/local/bin:/usr/bin:/bin",
-        "-e", `MODEL=${step.model}`, "-e", `OPENCODE_VERSION=${meta.config.agent.opencode}`,
+        "-e", "HOME=/tmp/home", "-e", "NPM_CONFIG_PREFIX=/tmp/npm", "-e", "PATH=/opt/opencode:/tmp/npm/bin:/usr/local/bin:/usr/bin:/bin",
+        "-e", `MODEL=${step.model}`,
+        "-v", `${toolDir}:/opt/opencode:ro`,
         "-v", `${work}:/work${readOnly}`,
         "-v", `${join(sandbox, "context")}:/tidy/context:ro`,
         "-v", `${join(sandbox, "out")}:/tidy/out`,
         "-v", `${join(sandbox, "etc")}:/etc/opencode:ro`,
         ...liveMounts,
         "-w", "/work",
-        meta.config.agent.image,
+        step.shell ? meta.config.agent.image : meta.config.agent.light_image,
         "bash", "-c", script,
       ],
       meta.config.agent.timeout_minutes * 60_000,
@@ -179,7 +186,7 @@ async function runContainer(step: Step, work: string): Promise<string> {
     );
     if (result.code === null) console.error("Agent container stopped at the time limit");
     else if (result.code !== 0) console.error(`Agent container exited with ${result.code}`);
-    return result.output;
+    return result;
   } finally {
     // Killing the docker client at the time limit does not always stop the container, which holds the key.
     await docker(["rm", "-f", name], 60_000);
@@ -194,9 +201,15 @@ const hasResult = () => existsSync(resultFile()) && lstatSync(resultFile()).isFi
 async function runStep(step: Step): Promise<{ work: string; stash: string }> {
   model = step.model;
   const paths = prepareSandbox(step);
-  const output = await runContainer(step, paths.work);
-  const problem = hasResult() ? null : providerProblem(output);
-  if (problem) throw new ProviderError(problem);
+  let run = await runContainer(step, paths.work);
+  const problem = () => (hasResult() ? null : providerProblem(run.output));
+  // The model ended its turn without a result. A fix may have changed files, so only the other steps start over.
+  if (!hasResult() && run.code === 0 && !problem() && step.task !== "fix") {
+    console.error("The agent wrote no result; trying once more");
+    run = await runContainer(step, paths.work);
+  }
+  const refused = problem();
+  if (refused) throw new ProviderError(refused);
   return paths;
 }
 
@@ -320,6 +333,8 @@ async function main() {
   // Setup runs pull request code as root with the network, so it finishes before the key reaches this runner.
   const opened = live ? await openLive() : [];
   try {
+    // Downloaded side by side; docker pulls the image itself if this fails.
+    await Promise.all([installOpencode(meta.config.agent.opencode, toolDir), docker(["pull", "--quiet", meta.config.agent.light_image], 5 * 60_000)]);
     keys = (await requestCredentials(live ? "plan" : "agent")).keys ?? {};
     if (Object.keys(keys).length === 0) {
       if (live) notice("no model key in /admin is for everything or for planning, so interactive review extras were skipped");

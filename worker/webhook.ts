@@ -23,7 +23,14 @@ interface Payload {
   sender?: { login: string; type: string };
   issue?: { number: number; pull_request?: unknown; state: string; author_association?: string };
   comment?: { id: number; body: string; user: { type: string }; author_association?: string; in_reply_to_id?: number };
-  pull_request?: { number: number; draft: boolean; state?: string; author_association?: string };
+  pull_request?: {
+    number: number;
+    draft: boolean;
+    state?: string;
+    author_association?: string;
+    user?: { login: string; type: string } | null;
+    labels?: { name: string }[];
+  };
   label?: { name: string };
 }
 
@@ -71,6 +78,10 @@ export function classify(event: string, payload: Payload, botLogin: string, tidy
     if (!["opened", "reopened", "ready_for_review", "synchronize"].includes(payload.action ?? "")) return null;
     // Other bots (Renovate, Dependabot) are skipped; tidy's own PRs still get a review.
     if (payload.sender.type === "Bot" && !ours) return null;
+    // A person's merge also pushes to a release bot's pull request, whose code was reviewed where it came from.
+    const author = payload.pull_request.user;
+    const labelled = payload.pull_request.labels?.some((label) => label.name === REVIEW_LABEL);
+    if (author?.type === "Bot" && author.login !== botLogin && !labelled) return null;
     // New commits get a follow-up review of just those commits; the gate checks the repository allows it.
     const followUp = payload.action === "synchronize" ? { followUp: true } : {};
     return { ...base, kind: "review", number: payload.pull_request.number, ...followUp, maybeMaintainer: maybe(payload.pull_request.author_association) };
@@ -143,6 +154,49 @@ async function threadRefusal(app: AppRecord, payload: Payload, match: Match, set
   }
   return threadReplyRefusal(mode, match.trusted);
 }
+
+/** Marks a pull request with a review that may still run, so closing it can stop that review. */
+const activeReview = (repo: string, number: number) => `review:${repo.toLowerCase()}#${number}`;
+// Longer than a review can take with checks, extras and a queue.
+const ACTIVE_REVIEW_MS = 3 * 3_600_000;
+
+interface ClientPayload {
+  dispatch_id: string;
+  kind: Dispatch["kind"];
+  repo: string;
+  number: number;
+  thread?: number;
+  /** The pull request was closed: the run starts no jobs and only cancels the review in its concurrency group. */
+  closed?: boolean;
+}
+
+async function startRun(instance: Instance, repo: Required<Instance["repo"]>, origin: string, payload: ClientPayload): Promise<void> {
+  await github(`/repos/${repo.fullName}/dispatches`, {
+    token: await tidyRepoToken(instance.app, repo),
+    method: "POST",
+    body: { event_type: "tidy", client_payload: { ...payload, worker: origin } },
+  });
+}
+
+/** A closed pull request needs no review, so a running one is stopped before it uses more of the model. */
+async function stopReview(env: Env, instance: Instance, payload: Payload, origin: string): Promise<Response> {
+  const { repository, pull_request } = payload;
+  if (!repository || !pull_request) return new Response("ignored", { status: 202 });
+  const state = stateOf(env);
+  const key = activeReview(repository.full_name, pull_request.number);
+  if ((await state.get(key)) === null) return new Response("ignored", { status: 202 });
+  await state.delete(key);
+  await startRun(instance, await resolveRepo(env, instance), origin, {
+    dispatch_id: newDispatchId(),
+    kind: "review",
+    repo: repository.full_name,
+    number: pull_request.number,
+    closed: true,
+  });
+  return new Response("review stopped", { status: 202 });
+}
+
+const newDispatchId = () => b64url(crypto.getRandomValues(new Uint8Array(18)));
 
 // A 👀 right away tells people tidy saw the event; the run swaps it for 🚀 or 😕 when it ends.
 async function acknowledge(app: AppRecord, dispatch: Dispatch): Promise<number | undefined> {
@@ -247,6 +301,7 @@ export async function handleWebhook(request: Request, env: Env, origin: string):
   const event = request.headers.get("x-github-event") ?? "";
   const payload = JSON.parse(body) as Payload;
   if (event === "installation" && payload.action === "created") return suspendStranger(env, instance, payload);
+  if (event === "pull_request" && payload.action === "closed") return stopReview(env, instance, payload, origin);
   const match = classify(event, payload, `${instance.app.slug}[bot]`, instance.repo.fullName);
   if (!match) return new Response("ignored", { status: 202 });
 
@@ -266,7 +321,7 @@ export async function handleWebhook(request: Request, env: Env, origin: string):
   const admitted = await state.admit(delivery, countersFor(match, settings.limits, new Date().toISOString().slice(0, 10)), 2 * 86_400_000);
   if (!admitted.ok) return new Response(`skipped: ${admitted.reason}`, { status: admitted.reason === "duplicate" ? 202 : 429 });
 
-  const dispatchId = b64url(crypto.getRandomValues(new Uint8Array(18)));
+  const dispatchId = newDispatchId();
   const record: Dispatch = {
     kind: match.kind,
     repo: match.repo,
@@ -281,21 +336,14 @@ export async function handleWebhook(request: Request, env: Env, origin: string):
   record.reaction = await acknowledge(instance.app, record);
   await state.put(`dispatch:${dispatchId}`, JSON.stringify(record), 86_400_000);
 
-  await github(`/repos/${repo.fullName}/dispatches`, {
-    token: await tidyRepoToken(instance.app, repo),
-    method: "POST",
-    body: {
-      event_type: "tidy",
-      client_payload: {
-        dispatch_id: dispatchId,
-        worker: origin,
-        kind: record.kind,
-        repo: record.repo,
-        number: record.number,
-        // Lets replies in different threads of one pull request run side by side.
-        ...(record.thread ? { thread: record.thread } : {}),
-      },
-    },
+  if (record.kind === "review") await state.put(activeReview(record.repo, record.number), dispatchId, ACTIVE_REVIEW_MS);
+  await startRun(instance, repo, origin, {
+    dispatch_id: dispatchId,
+    kind: record.kind,
+    repo: record.repo,
+    number: record.number,
+    // Lets replies in different threads of one pull request run side by side.
+    ...(record.thread ? { thread: record.thread } : {}),
   });
   return new Response("dispatched", { status: 202 });
 }

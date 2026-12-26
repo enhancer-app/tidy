@@ -1,5 +1,5 @@
 name: tidy
-run-name: tidy ${{ github.event.client_payload.kind }} ${{ github.event.client_payload.repo }}#${{ github.event.client_payload.number }}
+run-name: tidy ${{ github.event.client_payload.closed && 'stop' || github.event.client_payload.kind }} ${{ github.event.client_payload.repo }}#${{ github.event.client_payload.number }}
 
 # Started only by the tidy Worker. Credentials come from the Worker per job, so this repository has no secrets.
 on:
@@ -8,7 +8,8 @@ on:
 
 permissions: {}
 
-# A push during a review cancels it, so a burst of commits gets one review of the latest one.
+# A push during a review cancels it, so a burst of commits gets one review of the latest one. Closing the
+# pull request cancels it too: that dispatch has `closed` set, starts no jobs and only takes the group.
 # Replies in one review thread wait for each other; other threads run alongside.
 concurrency:
   group: tidy-${{ github.event.client_payload.repo }}-${{ github.event.client_payload.number }}-${{ github.event.client_payload.kind }}-${{ github.event.client_payload.thread || 0 }}
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   gate:
+    if: github.event.client_payload.closed != true
     uses: ./.github/workflows/gate.yml
     permissions:
       contents: read
@@ -79,6 +81,7 @@ jobs:
     permissions:
       contents: read
     with:
+      plan: ${{ needs.gate.outputs.extras == 'true' }}
       context-artifact: ${{ needs.gate.outputs.context-artifact }}
 
   review:
@@ -92,6 +95,7 @@ jobs:
     with:
       task: review
       model: ${{ needs.gate.outputs.review-model }}
+      checks: ${{ needs.gate.outputs.checks == 'true' }}
       context-artifact: ${{ needs.gate.outputs.context-artifact }}
 
   # Answers a reply to one of tidy's inline comments, in that thread. No checks, no new review.
@@ -110,7 +114,7 @@ jobs:
   publish:
     needs: [gate, announce, issue, review, thread]
     # Always runs, so the 👀 reaction is resolved even when tidy skips the event or fails.
-    if: always()
+    if: always() && github.event.client_payload.closed != true
     uses: ./.github/workflows/publish.yml
     permissions:
       actions: read
@@ -122,5 +126,6 @@ jobs:
       approver: ${{ needs.gate.outputs.approver }}
       proposal: ${{ needs.gate.outputs.proposal }}
       failed: ${{ contains(needs.*.result, 'failure') }}
+      checks: ${{ needs.gate.outputs.task == 'review' && needs.gate.outputs.checks == 'true' }}
       context-artifact: ${{ needs.gate.outputs.context-artifact }}
       result-artifact: ${{ needs.review.outputs.result-artifact || needs.issue.outputs.result-artifact || needs.thread.outputs.result-artifact }}

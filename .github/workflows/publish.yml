@@ -20,6 +20,10 @@ on:
       failed:
         type: boolean
         default: false
+      # The checks job ran, so it may have written files for the review.
+      checks:
+        type: boolean
+        default: false
       # The gate's task ("triage" or "review"): only post the status note with a link to the run.
       announce:
         type: string
@@ -81,7 +85,7 @@ jobs:
           run-id: ${{ inputs.source-run }}
           github-token: ${{ github.token }}
       # Files written by review extras, such as demo GIFs, to attach to the review.
-      - if: ${{ inputs.announce == '' }}
+      - if: ${{ inputs.announce == '' && inputs.checks }}
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

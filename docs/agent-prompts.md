@@ -14,7 +14,8 @@ and the configuration guide it links to.
 Then create .github/tidy.yml:
 - review.checks: the install, typecheck, build and test commands this repository already uses in its
   package scripts or CI. Only include commands that work offline and without secrets, and none that
-  compare against git history, because the checks container has no .git.
+  compare against git history, because the checks container has no .git. Put commands that do not
+  write the same files in an inner list, so they run at the same time.
 - safe_workflows: only workflows that use secrets on pull requests but never on tidy/ branches.
 - review.extras: only if the repository already has a script that records or screenshots its UI.
 
