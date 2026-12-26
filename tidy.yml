@@ -30,7 +30,8 @@ routes:
     model: opencode-go/deepseek-v4.1-flash
 
 review:
-  model: opencode-go/deepseek-v4.1-flash
+  # #low is the reasoning effort. Planning for extras and replies in review threads use this model too.
+  model: opencode-go/deepseek-v4.1-flash#low
   # Commands run on the pull request's code in a container without any credentials, for example:
   # checks: ["bun install --frozen-lockfile", ["bun run typecheck", "bun test"]]
   # Commands in an inner list run at the same time.

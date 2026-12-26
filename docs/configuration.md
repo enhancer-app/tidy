@@ -66,7 +66,7 @@ Actions: `fix`, `reply`, `ignore`, `security-notice`. An issue that matches no r
 
 ```yaml
 review:
-  model: opencode-go/deepseek-v4.1-flash
+  model: opencode-go/deepseek-v4.1-flash#low  # the part after # is the reasoning effort
   checks: ["bun install --frozen-lockfile", ["bun run typecheck", "bun test"]]
   image: node:22-bookworm         # container image for checks
   on_push: true                   # follow-up reviews of new commits
