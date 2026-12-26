@@ -6,7 +6,7 @@ import { type Config, matchesGlob, mergeRepo, parseInstance } from "./lib/config
 import { requestCredentials } from "./lib/credentials";
 import { canWrite, client, GitHubError, type GitHubClient } from "./lib/github";
 import { withoutCode } from "./lib/sanitize";
-import { fetchSource } from "./lib/source";
+import { fetchOwnChanges, fetchSource, type MergedBase } from "./lib/source";
 import { groupThreads, type InlineComment, renderThreads, replyRefusal, threadStates } from "./lib/threads";
 import { PENDING, secretWorkflows } from "./lib/workflows";
 
@@ -91,6 +91,20 @@ async function checkLimit(gh: GitHubClient, repo: string, type: "issue" | "pr", 
   const query = `repo:${repo} is:${type} author:${login} created:>=${since}Z`;
   const { total_count } = await gh.request<{ total_count: number }>(`/search/issues?q=${encodeURIComponent(query)}`);
   if (total_count > config.limits.outsider_attempts_per_day) stop(`@${login} reached the daily limit`);
+}
+
+/** Set when the commits after `previous` merged the base branch in, whose changes were reviewed on their own. */
+async function mergedBase(gh: GitHubClient, repo: string, branch: string, previous: string, head: string): Promise<MergedBase | null> {
+  const branchedOff = async (sha: string) =>
+    (await gh.request<{ merge_base_commit: { sha: string } }>(`/repos/${repo}/compare/${encodeURIComponent(branch)}...${sha}`)).merge_base_commit.sha;
+  try {
+    const [oldBase, newBase] = await Promise.all([branchedOff(previous), branchedOff(head)]);
+    return oldBase === newBase ? null : { previous, head, oldBase, newBase };
+  } catch (error) {
+    // The review then also covers what the merge brought in.
+    if (error instanceof GitHubError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 async function repoConfig(gh: GitHubClient, repo: string, branch: string): Promise<Config> {
@@ -247,6 +261,7 @@ async function main() {
       draft: boolean;
       user: User;
       head: { sha: string; repo: { full_name: string } | null };
+      base: { ref: string };
     }>(`/repos/${repo}/pulls/${target.number}`);
     // A maintainer asked for this review, with @tidy review or the tidy:review label.
     const asked = target.kind === "command" || target.requested === true;
@@ -259,6 +274,7 @@ async function main() {
     const threads = groupThreads(inline, await threadStates(gh, repo, target.number, notice));
     writeFileSync(join(out, "review-threads.md"), renderThreads(threads, bot, role));
     let diffPath = `/repos/${repo}/pulls/${target.number}`;
+    let merged: MergedBase | null = null;
     // Re-adding the tidy:review label must not buy another full review of a commit tidy already reviewed.
     if (target.requested) {
       const reviews = await gh.paginate<{ user: { login: string } | null; commit_id: string }>(`/repos/${repo}/pulls/${target.number}/reviews`);
@@ -285,6 +301,7 @@ async function main() {
         if (compare.status === "ahead") {
           followUp = true;
           diffPath = `/repos/${repo}/compare/${previous.commit_id}...${pr.head.sha}`;
+          merged = await mergedBase(gh, repo, pr.base.ref, previous.commit_id, pr.head.sha);
           const own = inline.filter((c) => c.pull_request_review_id === previous.id && !c.in_reply_to_id);
           const notes = own.map((c) => `### \`${c.path}\` line ${c.line ?? c.original_line ?? "?"}\n\n${c.body}`).join("\n\n");
           writeFileSync(join(out, "previous.md"), `${previous.body}${notes ? `\n\n## Inline comments of that review\n\n${notes}` : ""}`.slice(0, 50_000));
@@ -299,10 +316,18 @@ async function main() {
       if (!(error instanceof GitHubError && error.status === 406)) throw error;
       diff = "The diff is too large for the GitHub API. Inspect the changed files in the checkout.\n";
     }
-    writeDiff(diff);
     writeFileSync(join(out, "thread.md"), thread(`Pull request #${target.number}`, pr, comments, roles));
     base = fetchSource(repo, `refs/pull/${target.number}/head`, credentials.token!, ctx);
     if (base !== pr.head.sha) stop("the pull request changed while tidy was reading it");
+    if (merged) {
+      try {
+        diff = fetchOwnChanges(repo, credentials.token!, ctx, merged);
+      } catch (error) {
+        notice(`the review also covers what the merge brought in: ${(error as Error).message}`);
+      }
+      if (!diff.trim()) stop(`the new commits only merge ${pr.base.ref}`);
+    }
+    writeDiff(diff);
     const changed = [...diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)].flatMap((m) => [m[1]!, m[2]!]);
     // Extras run as root with network access, so outsiders' code only gets them when a maintainer asks.
     const extrasAllowed = authorIsMaintainer || asked;

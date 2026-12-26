@@ -21,7 +21,7 @@ const empty = (() => {
 })();
 
 // Git runs with no system or global config, no hooks and no helpers, so repository content cannot run code.
-export function git(ctx: GitContext, args: string[], input?: Buffer | string): Buffer {
+export function git(ctx: GitContext, args: string[], input?: Buffer | string, okCodes = [0]): Buffer {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
     HOME: process.env.RUNNER_TEMP ?? process.env.TEMP ?? "/tmp",
@@ -39,7 +39,7 @@ export function git(ctx: GitContext, args: string[], input?: Buffer | string): B
     ["-c", `core.hooksPath=${join(empty, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "core.symlinks=true", ...args],
     { env, input, maxBuffer: 64 * 1024 * 1024 },
   );
-  if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.toString().trim()}`);
+  if (!okCodes.includes(result.status ?? -1)) throw new Error(`git ${args[0]} failed: ${result.stderr.toString().trim()}`);
   return result.stdout;
 }
 

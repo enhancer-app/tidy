@@ -65,11 +65,12 @@ For small, certain fixes an inline comment carries a GitHub suggestion that the 
 one click. [Review extras](extras.md) can add files such as before and after GIFs.
 
 New commits get a follow-up review of just those commits, which says what they fixed and what is still
-open. A push during a review cancels it, so a burst of commits gets one review. Closing or merging the
-pull request cancels it too. A pull request from
-someone without write access gets at most `review.max_auto_reviews` automatic reviews, and at most
-`limits.outsider_pushes_per_pr_per_day` follow-ups a day; after that a maintainer can comment
-`@tidy review`. Maintainers' pull requests have no such caps.
+open. If they merge the base branch in, tidy leaves out what the merge brought and reviews only the
+author's part, resolved conflicts included; a push with nothing but such a merge gets no review. A push
+during a review cancels it, so a burst of commits gets one review. Closing or merging the pull request
+cancels it too. A pull request from someone without write access gets at most `review.max_auto_reviews`
+automatic reviews, and at most `limits.outsider_pushes_per_pr_per_day` follow-ups a day; after that a
+maintainer can comment `@tidy review`. Maintainers' pull requests have no such caps.
 
 Every review reads the inline review threads too: tidy's earlier comments, the replies to them, and
 whether each thread is resolved. If a maintainer declined a finding with a reason, or resolved its
