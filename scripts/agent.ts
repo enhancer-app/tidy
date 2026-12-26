@@ -79,7 +79,7 @@ function prompt(step: Step): string {
     .replaceAll(
       "{{followup}}",
       meta.followUp
-        ? "This is a follow-up review. /tidy/context/previous.md is your last review of this pull request, and diff.patch shows only the commits pushed since then. Put earlier findings these commits resolved in \"fixed\", and what is still open or new in \"findings\"."
+        ? "This is a follow-up review. /tidy/context/previous.md is your last review of this pull request, and diff.patch shows only what was pushed since then, without changes merged in from the base branch. Put earlier findings these commits resolved in \"fixed\", and what is still open or new in \"findings\"."
         : "",
     );
 }
