@@ -126,6 +126,14 @@ describe("webhooks", () => {
     expect(classify("pull_request", { ...base, action: "opened", sender: human, pull_request: { number: 4, draft: false } }, bot, "alice/tidy")).toMatchObject({ kind: "review" });
   });
 
+  test("a release bot's pull request is not reviewed again each time a person merges into it", () => {
+    const pushed = (login: string, labels: { name: string }[] = []) =>
+      classify("pull_request", { ...base, action: "synchronize", sender: human, pull_request: { number: 7, draft: false, user: { login, type: "Bot" }, labels } }, bot, "alice/tidy");
+    expect(pushed("release-please[bot]")).toBeNull();
+    expect(pushed("release-please[bot]", [{ name: "tidy:review" }])).toMatchObject({ kind: "review", number: 7 });
+    expect(pushed(bot)).toMatchObject({ kind: "review", number: 7 });
+  });
+
   test("the tidy:review label asks for a review of any pull request, even a bot's", () => {
     const labeled = (name: string) =>
       classify("pull_request", { ...base, action: "labeled", sender: { login: "renovate[bot]", type: "Bot" }, label: { name }, pull_request: { number: 7, draft: false } }, bot, "alice/tidy");
