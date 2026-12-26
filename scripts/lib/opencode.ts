@@ -32,12 +32,17 @@ export function sandboxConfig(task: AgentTask, shell: boolean, live = false): ob
   // Only tidy's own server, whose tools run declared steps in the live containers; still no shell.
   const withLive = live && task === "plan";
   if (withLive) policies.push({ action: "mcp.use", resource: "tidy", effect: "allow" }, tool("tidy_step:*", "allow"), tool("tidy_restart:*", "allow"));
+  // Policies block a tool but still offer it to the model, which then wastes turns on it; these hide it.
+  const hidden = [
+    ...["question", "webfetch", "experimental_image_generate"],
+    ...(task === "fix" ? [] : ["subagent"]),
+    ...(task === "fix" && shell ? [] : ["shell"]),
+    // OpenCode's own session and worktree tools; `execute` also reaches MCP tools, which only live planning has.
+    ...(withLive ? [] : ["execute", "opencode_*"]),
+  ];
   return {
     $schema: "https://opencode.ai/config.json",
-    permissions: [
-      { action: "question", resource: "*", effect: "deny" },
-      { action: "webfetch", resource: "*", effect: "deny" },
-    ],
+    permissions: hidden.map((action) => ({ action, resource: "*", effect: "deny" })),
     policies,
     // `env -i` starts the shim without OpenCode's environment, which holds the model key.
     ...(withLive ? { mcp: { servers: { tidy: { type: "local", command: ["env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "node", LIVE_SHIM, LIVE_SOCKET] } } } } : {}),

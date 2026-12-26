@@ -4,9 +4,9 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, wr
 import { join } from "node:path";
 import { env } from "./lib/actions";
 import { LIMITS, parseSteps, type Step, stepCommand } from "./lib/bridge";
-import type { Extra } from "./lib/config";
+import type { Check, Extra } from "./lib/config";
 import { extraSlug, outcome, SETUP_CAPS, stepsOutcome, type Verdict } from "./lib/extras";
-import { openSession, tail, withOut } from "./lib/sandbox";
+import { docker, openSession, tail, withOut } from "./lib/sandbox";
 import type { Meta } from "./gate";
 
 const MAX_OUTPUT = 15_000;
@@ -27,34 +27,47 @@ function copy(from: string, name: string): string {
   return dir;
 }
 
-function run(args: string[]): { status: string; code: number | null; tail: string } {
-  if (left() <= 0) return { status: "skipped: the 25 minute budget ran out", code: null, tail: "" };
-  const result = spawnSync("docker", ["run", "--rm", "--init", ...sandbox, ...args], { encoding: "utf8", timeout: left(), maxBuffer: 64 * 1024 * 1024 });
-  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  const tail = output.length > MAX_OUTPUT ? `… (output truncated)\n${output.slice(-MAX_OUTPUT)}` : output;
-  if (result.error) return { status: `stopped: ${result.error.message}`, code: null, tail };
-  return { status: `exit code ${result.status}`, code: result.status, tail };
+async function run(args: string[]): Promise<{ status: string; code: number | null; output: string }> {
+  if (left() <= 0) return { status: "skipped: the 25 minute budget ran out", code: null, output: "" };
+  const { code, output } = await docker(["run", "--rm", "--init", ...sandbox, ...args], left());
+  return { status: code === null ? "stopped: it did not finish in the 25 minute budget" : `exit code ${code}`, code, output: tail(output, MAX_OUTPUT) };
 }
 
 const block = (text: string) => `\`\`\`\`text\n${text.replace(/````/g, "'''")}\n\`\`\`\``;
 
-const work = copy("source", "checks-work");
-for (const command of meta.config.review.checks) {
-  // Without capabilities, root cannot write to the runner-owned checkout; the runner's user can.
-  const { status, tail } = run([
+/** Runs a command on the pull request's code. `npm` holds global packages, so later commands find them installed. */
+const runCheck = (command: string, work: string, npm: string) =>
+  run([
+    // Without capabilities, root cannot write to the runner-owned checkout; the runner's user can.
     "--user", user, "--cap-drop", "ALL",
     "-e", "HOME=/tmp/home", "-e", "NPM_CONFIG_PREFIX=/tmp/npm", "-e", "PATH=/tmp/npm/bin:/usr/local/bin:/usr/bin:/bin",
-    "-v", `${work}:/work`, "-w", "/work",
+    "-v", `${npm}:/tmp/npm`, "-v", `${work}:/work`, "-w", "/work",
     meta.config.review.image,
-    "bash", "-c", `mkdir -p "$HOME"; command -v bun > /dev/null || npm install --global --loglevel=error bun > /dev/null; ${command}`,
+    "bash", "-c", `mkdir -p "$HOME"; ${command}`,
   ]);
-  console.log(`${command}: ${status}`);
-  sections.push(`## \`${command}\` (${status})\n\n${block(tail)}`);
+
+async function runChecks(checks: Check[]): Promise<void> {
+  if (!checks.length) return;
+  const work = copy("source", "checks-work");
+  const npm = join(temp, "checks-npm");
+  mkdirSync(npm, { recursive: true });
+  // Images without npm, such as a JDK, just go on without bun.
+  await runCheck("command -v bun > /dev/null || npm install --global --loglevel=error bun", work, npm);
+  for (const check of checks) {
+    const commands = typeof check === "string" ? [check] : check;
+    const results = await Promise.all(commands.map((command) => runCheck(command, work, npm)));
+    results.forEach(({ status, output }, i) => {
+      console.log(`${commands[i]}: ${status}`);
+      sections.push(`## \`${commands[i]}\` (${status})\n\n${block(output)}`);
+    });
+  }
 }
 
+await runChecks(meta.config.review.checks);
+
 /** Runs a plain extra's command once, as root with the network, so `setup` can install packages. */
-function runCommand(extra: Extra, args: string[], side: Side, dir: string, base: string | undefined, target: string) {
-  const { status, code, tail } = run([
+async function runCommand(extra: Extra, args: string[], side: Side, dir: string, base: string | undefined, target: string) {
+  const { status, code, output } = await run([
     // Root may install packages, but without the capabilities a container escape would lean on.
     "--cap-drop", "ALL", ...SETUP_CAPS.flatMap((cap) => ["--cap-add", cap]),
     "-e", `TIDY_SIDE=${side}`, ...(base ? ["-e", "TIDY_BASE=/base", "-v", `${base}:/base`] : []),
@@ -63,7 +76,7 @@ function runCommand(extra: Extra, args: string[], side: Side, dir: string, base:
     // The setup line comes from the default branch; the arguments are passed as a list, never parsed by a shell.
     "bash", "-c", `set -e\n${extra.setup}\nexec "$@"`, "bash", ...withOut(extra.command), ...args,
   ]);
-  return { status: `${status}: ${outcome(code)}`, outcome: outcome(code), log: `Arguments: ${block(JSON.stringify(args))}\n\n${block(tail)}` };
+  return { status: `${status}: ${outcome(code)}`, outcome: outcome(code), log: `Arguments: ${block(JSON.stringify(args))}\n\n${block(output)}` };
 }
 
 /** Replays the planned steps in a fresh session: setup with the network, then steps without it. */
@@ -120,7 +133,7 @@ for (const extra of meta.config.review.extras.filter((e) => runs[e.name])) {
     const base = side === "before" && extra.before === "pr-tools" ? copy("base", `extra-${slug}-base`) : undefined;
     const target = join(out, "extras", slug, side);
     mkdirSync(target, { recursive: true });
-    const result = steps ? await replay(extra, steps, side, dir, base, target) : runCommand(extra, args as string[], side, dir, base, target);
+    const result = steps ? await replay(extra, steps, side, dir, base, target) : await runCommand(extra, args as string[], side, dir, base, target);
     verdict[side] = result.outcome;
     spawnSync("sudo", ["chown", "-R", user, target]);
     const files = readdirSync(target).map((f) => `${f} (${Math.round(lstatSync(join(target, f)).size / 1024)} KB)`);

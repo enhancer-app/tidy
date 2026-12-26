@@ -38,6 +38,8 @@ describe("model provider problems", () => {
   test("usage limits and rejected keys are told apart", () => {
     expect(providerProblem("APIError: 429 Too Many Requests: monthly usage limit reached")).toBe("usage");
     expect(providerProblem("Error: 401 Unauthorized: invalid api key")).toBe("key");
+    expect(providerProblem("This API key has expired. Create a new API key in OpenCode Console")).toBe("key");
+    expect(providerProblem("Error: Model unavailable: opencode-go/muse-spark-1.3-contributor")).toBe("model");
     expect(providerProblem("Agent container exited with 1")).toBeNull();
   });
 
@@ -47,6 +49,13 @@ describe("model provider problems", () => {
     expect(text).toContain("(https://tidy.example.workers.dev/admin)");
     expect(text).toContain("`@tidy review`");
     expect(providerNotice("key", "bad name!", "https://w", "@tidy fix")).toContain("The tidy admin can");
+  });
+
+  test("a model that is gone needs a config change, so the notice names the files instead of the keys page", () => {
+    const text = providerNotice("model", "igorovh", "https://tidy.example.workers.dev", "@tidy review");
+    expect(text).toContain("@igorovh, please");
+    expect(text).toContain("`.github/tidy.yml`");
+    expect(text).not.toContain("/admin");
   });
 
   test("output containing a model key is caught", () => {

@@ -32,7 +32,8 @@ routes:
 review:
   model: opencode-go/deepseek-v4.1-flash
   # Commands run on the pull request's code in a container without any credentials, for example:
-  # checks: ["bun install --frozen-lockfile", "bun test"]
+  # checks: ["bun install --frozen-lockfile", ["bun run typecheck", "bun test"]]
+  # Commands in an inner list run at the same time.
   checks: []
   image: node:22-bookworm
   # Follow-up reviews when new commits arrive.
@@ -46,7 +47,10 @@ review:
 
 agent:
   opencode: 2.2.7
+  # Fixes with a shell need git and build tools; every other step only reads files, so it gets a smaller
+  # image that downloads faster. Both need glibc.
   image: node:22-bookworm
+  light_image: node:22-bookworm-slim
   timeout_minutes: 30
 
 # Accounts whose repositories tidy works in. Empty means only the App's owner, which fits a private

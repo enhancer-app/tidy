@@ -67,7 +67,7 @@ Actions: `fix`, `reply`, `ignore`, `security-notice`. An issue that matches no r
 ```yaml
 review:
   model: opencode-go/deepseek-v4.1-flash
-  checks: ["bun install --frozen-lockfile", "bun run typecheck", "bun test"]
+  checks: ["bun install --frozen-lockfile", ["bun run typecheck", "bun test"]]
   image: node:22-bookworm         # container image for checks
   on_push: true                   # follow-up reviews of new commits
   max_auto_reviews: 5             # outsiders' pull requests: after 5 reviews only `@tidy review` starts one
@@ -83,6 +83,9 @@ write access count towards their `outsider_events_per_day`. See
 `checks` run on the pull request's code in a container without secrets, and the reviewer reads their
 output. Pick commands that work offline and without credentials. The container has no `.git`, so a check
 that compares against git history will fail there. For `extras`, see [Review extras](extras.md).
+
+Commands run in order, in one copy of the code. Commands in an inner list, up to 8, run at the same time,
+which makes reviews faster. Group only commands that do not write the same files.
 
 ## Fixes from outside issues
 
@@ -152,6 +155,7 @@ that file anywhere.
 ```yaml
 agent:
   opencode: 2.2.7                 # exact OpenCode version installed in the agent container
-  image: node:22-bookworm
+  image: node:22-bookworm         # for fixes with a shell
+  light_image: node:22-bookworm-slim  # for steps that only read files, such as reviews
   timeout_minutes: 30
 ```

@@ -40,13 +40,17 @@ export interface Interactive {
   network: boolean;
 }
 
+/** One command, or several that run at the same time. */
+export type Check = string | string[];
+
 export interface Config {
   enabled: boolean;
   models: { allowed: string[] };
   triage: { model: string };
   routes: Route[];
-  review: { model: string; checks: string[]; image: string; extras: Extra[]; on_push: boolean; max_auto_reviews: number; thread_replies: ThreadReplies };
-  agent: { opencode: string; image: string; timeout_minutes: number };
+  review: { model: string; checks: Check[]; image: string; extras: Extra[]; on_push: boolean; max_auto_reviews: number; thread_replies: ThreadReplies };
+  /** `image` is for fixes with a shell; every other step only reads files and uses `light_image`. */
+  agent: { opencode: string; image: string; light_image: string; timeout_minutes: number };
   limits: { outsider_attempts_per_day: number };
   protected_paths: string[];
   security_notice: string;
@@ -85,6 +89,13 @@ function parseRoutes(value: unknown): Route[] {
 }
 
 const IMAGE = /^[a-z0-9][a-z0-9./:@_-]{0,200}$/;
+
+function parseChecks(value: unknown): Check[] {
+  const command = (c: unknown) => typeof c === "string" && c.length < 500;
+  const valid = (c: unknown) => command(c) || (Array.isArray(c) && c.length > 0 && c.length <= 8 && c.every(command));
+  if (!Array.isArray(value) || !value.every(valid)) throw new Error("review.checks must be a list of commands, or of lists of up to 8 commands to run at once");
+  return value as Check[];
+}
 
 function parseExtras(value: unknown): Extra[] {
   if (value === undefined) return [];
@@ -151,10 +162,10 @@ export function parseInstance(raw: unknown): Config {
     models: { allowed: c.models?.allowed ?? [] },
     triage: { model: c.triage?.model },
     routes: parseRoutes(c.routes ?? []),
-    review: { model: c.review?.model, checks: c.review?.checks ?? [], image: c.review?.image ?? "node:22-bookworm", extras: [],
+    review: { model: c.review?.model, checks: parseChecks(c.review?.checks ?? []), image: c.review?.image ?? "node:22-bookworm", extras: [],
       on_push: c.review?.on_push !== false, max_auto_reviews: c.review?.max_auto_reviews ?? 5,
       thread_replies: threadReplies(c.review?.thread_replies) ?? "maintainers" },
-    agent: { opencode: c.agent?.opencode, image: c.agent?.image ?? "node:22-bookworm", timeout_minutes: c.agent?.timeout_minutes ?? 30 },
+    agent: { opencode: c.agent?.opencode, image: c.agent?.image ?? "node:22-bookworm", light_image: c.agent?.light_image ?? "node:22-bookworm-slim", timeout_minutes: c.agent?.timeout_minutes ?? 30 },
     limits: { outsider_attempts_per_day: c.limits?.outsider_attempts_per_day ?? 2 },
     protected_paths: c.protected_paths ?? [],
     security_notice: c.security_notice ?? "",
@@ -189,10 +200,7 @@ export function mergeRepo(instance: Config, raw: unknown, warn: (message: string
     return mode ?? instance.review.thread_replies;
   };
   const routes = repo.routes === undefined ? instance.routes : parseRoutes(repo.routes);
-  const checks = repo.review?.checks;
-  if (checks !== undefined && !(Array.isArray(checks) && checks.every((c) => typeof c === "string" && c.length < 500))) {
-    throw new Error("review.checks must be a list of commands");
-  }
+  const checks = repo.review?.checks === undefined ? instance.review.checks : parseChecks(repo.review.checks);
   const image = repo.review?.image;
   if (image !== undefined && !(typeof image === "string" && /^[a-z0-9][a-z0-9./:@_-]{0,200}$/.test(image))) {
     throw new Error("review.image is not a valid image reference");
@@ -204,7 +212,7 @@ export function mergeRepo(instance: Config, raw: unknown, warn: (message: string
     routes: routes.map((route) => (route.model ? { ...route, model: model(route.model, instance.triage.model, "routes.model") } : route)),
     review: {
       model: model(repo.review?.model, instance.review.model, "review.model"),
-      checks: (checks as string[] | undefined) ?? instance.review.checks,
+      checks,
       image: (image as string | undefined) ?? instance.review.image,
       extras: parseExtras(repo.review?.extras),
       on_push: repo.review?.on_push === undefined ? instance.review.on_push : repo.review.on_push !== false,
