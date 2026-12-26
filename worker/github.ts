@@ -74,7 +74,9 @@ export async function github<T>(
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
   if (!response.ok) throw new GitHubError(response.status, `GitHub ${options.method ?? "GET"} ${path}: ${response.status}`);
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  if (response.status === 204) return undefined as T;
+  // Raw files, such as tidy.yml, are not JSON.
+  return (options.accept?.includes("json") === false ? await response.text() : await response.json()) as T;
 }
 
 export type Permissions = Partial<Record<"contents" | "issues" | "pull_requests" | "metadata", "read" | "write">>;

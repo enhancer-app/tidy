@@ -45,8 +45,9 @@ the OIDC token is bound to that key, so a leaked OIDC token is useless.
    and the note then says what went wrong, with a link to the run. If tidy only replies, or leaves the
    issue alone, for example as spam, it deletes the note.
 
-When the model provider refuses tidy's key, for example because the plan's usage is used up, tidy says
-so on the issue or pull request, mentions the tidy admin, and changes nothing.
+When the model provider refuses tidy's key, for example because the plan's usage is used up, or no longer
+offers the configured model, tidy says so on the issue or pull request, mentions the tidy admin, and
+changes nothing.
 
 The commit credits the issue author with a `Reported-by:` trailer for bugs, or `Suggested-by:` for
 anything else, and the pull request thanks them. tidy does not use `Co-authored-by:`, because the issue
@@ -54,7 +55,9 @@ author did not write the code.
 
 ## Pull requests
 
-Pull requests are reviewed when they open, reopen or leave draft. While a review runs, a status note links
+Pull requests are reviewed when they open, reopen or leave draft. Pull requests opened by other bots, such
+as Renovate or a release bot, are skipped, also when a person pushes to them; the `tidy:review` label or
+`@tidy review` asks for a review anyway. While a review runs, a status note links
 to the run; afterwards it names the reviewed commit and the verdict. Each pull request has one such note,
 which later reviews edit instead of adding new ones. Reviews start with a verdict, list
 findings, report the [checks](configuration.md#reviews), and put inline comments on the changed lines.
@@ -62,7 +65,8 @@ For small, certain fixes an inline comment carries a GitHub suggestion that the 
 one click. [Review extras](extras.md) can add files such as before and after GIFs.
 
 New commits get a follow-up review of just those commits, which says what they fixed and what is still
-open. A push during a review cancels it, so a burst of commits gets one review. A pull request from
+open. A push during a review cancels it, so a burst of commits gets one review. Closing or merging the
+pull request cancels it too. A pull request from
 someone without write access gets at most `review.max_auto_reviews` automatic reviews, and at most
 `limits.outsider_pushes_per_pr_per_day` follow-ups a day; after that a maintainer can comment
 `@tidy review`. Maintainers' pull requests have no such caps.
