@@ -43,7 +43,8 @@ the OIDC token is bound to that key, so a leaked OIDC token is useless.
 5. `publish.yml` checks the patch again, pushes a new `tidy/issue-…` branch, opens the pull request and
    edits the status note into "I opened #N with a fix". The 👀 becomes 🚀, or 😕 when something failed,
    and the note then says what went wrong, with a link to the run. If tidy only replies, or leaves the
-   issue alone, for example as spam, it deletes the note.
+   issue alone, it deletes the note. It leaves alone spam, and issues that nothing in the repository can
+   solve, such as a problem with one user's account. After `@tidy fix` it explains the latter instead.
 
 When the model provider refuses tidy's key, for example because the plan's usage is used up, or no longer
 offers the configured model, tidy says so on the issue or pull request, mentions the tidy admin, and
