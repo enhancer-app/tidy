@@ -31,6 +31,14 @@ describe("config", () => {
     expect(mergeRepo(instance, { limits: { outsider_attempts_per_day: 0 } }).limits.outsider_attempts_per_day).toBe(0);
   });
 
+  test("fixes from outsiders' issues wait for approval unless a repository says auto", () => {
+    expect(instance.outside_fixes).toBe("approve");
+    expect(mergeRepo(instance, { outside_fixes: "auto" }).outside_fixes).toBe("auto");
+    const warnings: string[] = [];
+    expect(mergeRepo({ ...instance, outside_fixes: "auto" }, { outside_fixes: "never" }, (w) => warnings.push(w)).outside_fixes).toBe("approve");
+    expect(warnings).toHaveLength(1);
+  });
+
   test("thread replies default to maintainers, and a repository picks any valid mode", () => {
     expect(instance.review.thread_replies).toBe("maintainers");
     expect(mergeRepo(instance, { review: { thread_replies: "everyone" } }).review.thread_replies).toBe("everyone");

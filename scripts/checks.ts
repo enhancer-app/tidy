@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { env } from "./lib/actions";
 import { LIMITS, parseSteps, type Step, stepCommand } from "./lib/bridge";
 import type { Check, Extra } from "./lib/config";
+import { dropSpecialFiles } from "./lib/links";
 import { extraSlug, outcome, SETUP_CAPS, stepsOutcome, type Verdict } from "./lib/extras";
 import { docker, openSession, tail, withOut } from "./lib/sandbox";
 import type { Meta } from "./gate";
@@ -27,9 +28,14 @@ function copy(from: string, name: string): string {
   return dir;
 }
 
+let containers = 0;
+
 async function run(args: string[]): Promise<{ status: string; code: number | null; output: string }> {
   if (left() <= 0) return { status: "skipped: the 25 minute budget ran out", code: null, output: "" };
-  const { code, output } = await docker(["run", "--rm", "--init", ...sandbox, ...args], left());
+  const name = `tidy-check-${++containers}`;
+  const { code, output } = await docker(["run", "--rm", "--init", "--name", name, ...sandbox, ...args], left());
+  // At the time limit only the docker client stops, and the container could go on writing to its folders.
+  if (code === null) await docker(["rm", "-f", name], 60_000);
   return { status: code === null ? "stopped: it did not finish in the 25 minute budget" : `exit code ${code}`, code, output: tail(output, MAX_OUTPUT) };
 }
 
@@ -136,6 +142,9 @@ for (const extra of meta.config.review.extras.filter((e) => runs[e.name])) {
     const result = steps ? await replay(extra, steps, side, dir, base, target) : await runCommand(extra, args as string[], side, dir, base, target);
     verdict[side] = result.outcome;
     spawnSync("sudo", ["chown", "-R", user, target]);
+    spawnSync("chmod", ["-R", "u+rwX", target]);
+    const dropped = dropSpecialFiles(target);
+    if (dropped.length) console.log(`Removed ${dropped.length} links or special files from the output of ${extra.name}`);
     const files = readdirSync(target).map((f) => `${f} (${Math.round(lstatSync(join(target, f)).size / 1024)} KB)`);
     const where = side === "after" ? "this pull request" : `the base branch (${meta.defaultBranch} at ${meta.extrasBase.slice(0, 7)})`;
     const how = side === "before" && extra.before === "pr-tools" ? ", recorded with the pull request's tools" : "";

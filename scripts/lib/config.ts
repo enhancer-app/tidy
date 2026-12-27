@@ -54,6 +54,8 @@ export interface Config {
   limits: { outsider_attempts_per_day: number };
   protected_paths: string[];
   security_notice: string;
+  /** Whether a fix from an outsider's issue always waits for `@tidy publish`, or only when CI would give it secrets. */
+  outside_fixes: "approve" | "auto";
   /** Workflows a maintainer marked as not exposing secrets to tidy's branches. */
   safe_workflows: string[];
   require_ruleset: boolean;
@@ -169,6 +171,7 @@ export function parseInstance(raw: unknown): Config {
     limits: { outsider_attempts_per_day: c.limits?.outsider_attempts_per_day ?? 2 },
     protected_paths: c.protected_paths ?? [],
     security_notice: c.security_notice ?? "",
+    outside_fixes: c.outside_fixes === "auto" ? "auto" : "approve",
     safe_workflows: [],
     require_ruleset: c.require_ruleset === true,
   };
@@ -186,7 +189,7 @@ export function parseInstance(raw: unknown): Config {
 export function mergeRepo(instance: Config, raw: unknown, warn: (message: string) => void = () => {}): Config {
   if (raw === null || raw === undefined) return instance;
   if (typeof raw !== "object") throw new Error(".github/tidy.yml must be a mapping");
-  const repo = raw as Partial<{ enabled: unknown; triage: { model?: unknown }; routes: unknown; review: Record<string, unknown>; protected_paths: unknown; security_notice: unknown; safe_workflows: unknown; limits: { outsider_attempts_per_day?: unknown } }>;
+  const repo = raw as Partial<{ enabled: unknown; triage: { model?: unknown }; routes: unknown; review: Record<string, unknown>; protected_paths: unknown; security_notice: unknown; safe_workflows: unknown; outside_fixes: unknown; limits: { outsider_attempts_per_day?: unknown } }>;
   const model = (value: unknown, fallback: string, field: string) => {
     if (value === undefined) return fallback;
     if (typeof value === "string" && modelAllowed(instance, value)) return value;
@@ -199,6 +202,9 @@ export function mergeRepo(instance: Config, raw: unknown, warn: (message: string
     if (!mode) warn(`review.thread_replies must be one of ${THREAD_REPLIES.join(", ")}; using ${instance.review.thread_replies}`);
     return mode ?? instance.review.thread_replies;
   };
+  if (repo.outside_fixes !== undefined && repo.outside_fixes !== "approve" && repo.outside_fixes !== "auto") {
+    warn("outside_fixes must be approve or auto; using approve");
+  }
   const routes = repo.routes === undefined ? instance.routes : parseRoutes(repo.routes);
   const checks = repo.review?.checks === undefined ? instance.review.checks : parseChecks(repo.review.checks);
   const image = repo.review?.image;
@@ -228,6 +234,7 @@ export function mergeRepo(instance: Config, raw: unknown, warn: (message: string
       ...(Array.isArray(repo.protected_paths) ? repo.protected_paths.filter((p): p is string => typeof p === "string") : []),
     ],
     security_notice: typeof repo.security_notice === "string" ? repo.security_notice : instance.security_notice,
+    outside_fixes: repo.outside_fixes === undefined ? instance.outside_fixes : repo.outside_fixes === "auto" ? "auto" : "approve",
     safe_workflows: Array.isArray(repo.safe_workflows) ? repo.safe_workflows.filter((p): p is string => typeof p === "string") : [],
     limits: {
       outsider_attempts_per_day:

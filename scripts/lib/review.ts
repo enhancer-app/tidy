@@ -1,4 +1,4 @@
-import { sanitize } from "./sanitize";
+import { sanitize, sanitizeLine } from "./sanitize";
 
 export const MAX_COMMENTS = 30;
 
@@ -63,7 +63,7 @@ export interface Review {
   comments: ReviewComment[];
 }
 
-const item = (text: string) => sanitize(text, 1500).replace(/\s*\n\s*/g, " ");
+const item = (text: string) => sanitizeLine(text, 1500);
 const items = (value: unknown, max = 20) =>
   (Array.isArray(value) ? value : []).filter((v): v is string => typeof v === "string" && v.trim() !== "").slice(0, max).map(item);
 
@@ -86,8 +86,9 @@ export function validateReview(raw: unknown, diff: string): Review {
     }
     const start = Number.isInteger(comment.start_line) && comment.start_line! < comment.line! ? comment.start_line! : undefined;
     // Every line of the range must be in the same part of the diff, or GitHub rejects the comment.
-    const range = start === undefined ? [comment.line!] : Array.from({ length: comment.line! - start + 1 }, (_, i) => start + i);
-    const inDiff = range.length <= MAX_SUGGESTION_LINES && range.every((n) => lines.has(n));
+    const first = start ?? comment.line!;
+    const length = comment.line! - first + 1;
+    const inDiff = length <= MAX_SUGGESTION_LINES && Array.from({ length }, (_, i) => first + i).every((n) => lines.has(n));
     const suggestion = typeof comment.suggestion === "string" && comment.suggestion.length <= 4000 && inDiff ? comment.suggestion : undefined;
     comments.push({
       path: comment.path,
@@ -106,6 +107,23 @@ export function validateReview(raw: unknown, diff: string): Review {
     checked: items(value.checked),
     comments,
   };
+}
+
+/** `renderReview` within GitHub's size limit. Whole parts go, because a cut could open code and bring it to life. */
+export function fitReview(review: Review, options: { followUp: boolean; extras: string }, max: number): string {
+  const shorter: Review[] = [
+    { ...review, checked: [] },
+    { ...review, checked: [], fixed: [] },
+    { ...review, checked: [], fixed: [], findings: review.findings.slice(0, 10) },
+  ];
+  const full = renderReview(review, options);
+  if (full.length <= max) return full;
+  const note = "\n\n_This review was shortened to fit GitHub's limit._";
+  for (const part of shorter) {
+    const text = renderReview(part, options) + note;
+    if (text.length <= max) return text;
+  }
+  return renderReview({ ...shorter[2]!, findings: [] }, { ...options, extras: "" }) + note;
 }
 
 /** The same layout for every review, so the verdict and findings are easy to scan. */

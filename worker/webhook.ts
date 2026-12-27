@@ -30,6 +30,7 @@ interface Payload {
     author_association?: string;
     user?: { login: string; type: string } | null;
     labels?: { name: string }[];
+    head?: { sha: string };
   };
   label?: { name: string };
 }
@@ -153,6 +154,19 @@ async function threadRefusal(app: AppRecord, payload: Payload, match: Match, set
     if (text !== null) mode = repoThreadReplies(text) ?? mode;
   }
   return threadReplyRefusal(mode, match.trusted);
+}
+
+/** The commit a maintainer asked tidy to review; extras are skipped when it is unknown. */
+async function askedHead(app: AppRecord, payload: Payload, match: Match): Promise<string | undefined> {
+  if (match.requested) return payload.pull_request?.head?.sha;
+  if (match.kind !== "command" || !payload.issue?.pull_request) return undefined;
+  try {
+    const { token } = await installationToken(app, payload.installation!.id, { pull_requests: "read" }, [match.repoId]);
+    return (await github<{ head?: { sha: string } }>(`/repos/${match.repo}/pulls/${match.number}`, { token })).head?.sha;
+  } catch (error) {
+    console.error("Could not read the pull request's head commit", error);
+    return undefined;
+  }
 }
 
 /** Marks a pull request with a review that may still run, so closing it can stop that review. */
@@ -322,6 +336,7 @@ export async function handleWebhook(request: Request, env: Env, origin: string):
   if (!admitted.ok) return new Response(`skipped: ${admitted.reason}`, { status: admitted.reason === "duplicate" ? 202 : 429 });
 
   const dispatchId = newDispatchId();
+  const head = await askedHead(instance.app, payload, match);
   const record: Dispatch = {
     kind: match.kind,
     repo: match.repo,
@@ -332,6 +347,7 @@ export async function handleWebhook(request: Request, env: Env, origin: string):
     ...(match.thread ? { thread: match.thread } : {}),
     ...(match.followUp ? { followUp: true } : {}),
     ...(match.requested ? { requested: true } : {}),
+    ...(head ? { head } : {}),
   };
   record.reaction = await acknowledge(instance.app, record);
   await state.put(`dispatch:${dispatchId}`, JSON.stringify(record), 86_400_000);

@@ -51,6 +51,8 @@ export interface Dispatch {
   followUp?: boolean;
   /** A maintainer asked for this review with the tidy:review label. */
   requested?: boolean;
+  /** The pull request's head commit when a maintainer asked for this review; extras run only on it. */
+  head?: string;
   /** ID of the 👀 reaction added on arrival, so the run can swap it when done. */
   reaction?: number;
 }

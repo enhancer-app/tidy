@@ -11,11 +11,13 @@ import { ASSETS_BRANCH, storeAssets } from "./lib/assets";
 import { commitMessage, thanks } from "./lib/attribution";
 import { extraSlug, parseVerdict, withheldReason } from "./lib/extras";
 import { providerNotice } from "./lib/provider";
-import { commentableLines, renderReview, type Review, validateReview, VERDICTS, withSuggestion } from "./lib/review";
-import { sanitize, singleLine } from "./lib/sanitize";
+import { commentableLines, fitReview, type Review, validateReview, VERDICTS, withSuggestion } from "./lib/review";
+import { plainLine, sanitize, sanitizeLine } from "./lib/sanitize";
 import { fetchSource } from "./lib/source";
 import { statusComment, type StatusComment } from "./lib/status";
 import { dropSettled, groupThreads, type InlineComment, resolveThread, threadStates } from "./lib/threads";
+import { proposal } from "./lib/proposal";
+import { UNTRUSTED_LABEL } from "./lib/trust";
 import type { Meta } from "./gate";
 
 const temp = env("RUNNER_TEMP");
@@ -50,30 +52,11 @@ async function protectedBranch(gh: GitHubClient, meta: Meta): Promise<boolean> {
   return rules.some((rule) => rule.type === "pull_request" && (rule.parameters?.required_approving_review_count ?? 0) >= 1);
 }
 
-// Shows the patch on the issue instead of pushing it, because pushing would run CI with secrets on it.
+// Shows the patch on the issue instead of pushing it, because pushing would run CI on code nobody has read.
 async function proposeForApproval(gh: GitHubClient, meta: Meta, result: Fix, patch: Buffer) {
-  const sha = createHash("sha256").update(patch).digest("hex");
-  const text = patch.toString("utf8");
-  const shown = text.length > 50_000 ? `${text.slice(0, 50_000)}\n… (truncated, ${patch.length} bytes in total)` : text;
-  const fence = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  const workflows = meta.secretWorkflows.map((path) => `\`${path}\``).join(", ");
-  const body = [
-    `tidy prepared a fix: **${singleLine(result.title, 100)}**`,
-    "",
-    sanitize(result.body, 20_000),
-    "",
-    `This thread includes text from people without write access, and ${workflows} would run this change with repository secrets, so tidy has not pushed it. A maintainer can read the patch below and comment \`@tidy publish\` within 7 days to open the pull request.`,
-    "",
-    "<details><summary>Patch</summary>",
-    "",
-    `${fence}diff`,
-    shown,
-    fence,
-    "",
-    "</details>",
-    "",
-    `<!-- tidy:pending run=${env("GITHUB_RUN_ID")} sha=${sha} -->${FOOTER}`,
-  ].join("\n");
+  const run = env("GITHUB_RUN_ID");
+  const runUrl = `${env("GITHUB_SERVER_URL")}/${env("GITHUB_REPOSITORY")}/actions/runs/${run}`;
+  const body = `${proposal({ title: result.title, body: result.body, patch, workflows: meta.secretWorkflows, run, runUrl })}${FOOTER}`;
   await gh.request(`/repos/${meta.repo}/issues/${meta.number}/comments`, { method: "POST", body: { body } });
 }
 
@@ -85,7 +68,7 @@ async function openPullRequest(gh: GitHubClient, token: string, bot: string, met
     if (createHash("sha256").update(patch).digest("hex") !== env("PATCH_SHA")) {
       throw new Error("The patch does not match the one shown for approval");
     }
-  } else if (!meta.trusted && meta.secretWorkflows.length > 0) {
+  } else if (meta.needsApproval) {
     return proposeForApproval(gh, meta, result, patch);
   }
   const guarded = await protectedBranch(gh, meta);
@@ -112,7 +95,7 @@ async function openPullRequest(gh: GitHubClient, token: string, bot: string, met
   const files = applyPatch(ctx, meta.base, patch, meta.config.protected_paths);
 
   const botUser = await gh.request<{ id: number }>(`/users/${encodeURIComponent(bot)}`);
-  const title = singleLine(result.title, 100);
+  const title = plainLine(result.title, 100);
   const message = commitMessage(title, meta.number, meta.author, result.kind);
   const identity = ["-c", `user.name=${bot}`, "-c", `user.email=${botUser.id}+${bot}@users.noreply.github.com`, "-c", "commit.gpgsign=false"];
   git(ctx, [...identity, "commit", "--quiet", "--no-verify", "-F", "-"], message);
@@ -138,7 +121,7 @@ async function openPullRequest(gh: GitHubClient, token: string, bot: string, met
   try {
     await gh.request(`/repos/${meta.repo}/issues/${pr.number}/labels`, {
       method: "POST",
-      body: { labels: meta.trusted ? ["tidy"] : ["tidy", "tidy: untrusted"] },
+      body: { labels: meta.trusted ? ["tidy"] : ["tidy", UNTRUSTED_LABEL] },
     });
   } catch (error) {
     notice(`Could not label ${pr.html_url}: ${(error as Error).message}`);
@@ -154,7 +137,7 @@ async function openPullRequest(gh: GitHubClient, token: string, bot: string, met
   }
   if (!approver) {
     const summary = sanitize(result.body.split(/\n\s*\n/)[0] ?? "", 800);
-    const text = `I opened #${pr.number} with a fix: **${title}**\n\n${summary}${FOOTER}`;
+    const text = `I opened #${pr.number} with a fix: **${sanitizeLine(title)}**\n\n${summary}${FOOTER}`;
     if (!(await status.finish(text))) {
       await gh.request(`/repos/${meta.repo}/issues/${meta.number}/comments`, { method: "POST", body: { body: text } });
     }
@@ -271,8 +254,7 @@ async function postReview(gh: GitHubClient, meta: Meta, bot: string, review: Rev
   const pr = await gh.request<{ head: { sha: string } }>(`/repos/${meta.repo}/pulls/${meta.number}`);
   const stale = pr.head.sha !== meta.base;
   const extras = await extrasSection(gh, meta);
-  let text = `${renderReview(review, { followUp: meta.followUp, extras })}${stale ? `\n\n_Reviewed commit ${meta.base.slice(0, 7)}; the pull request has changed since._` : ""}`;
-  if (text.length > MAX_REVIEW_BODY) text = `${text.slice(0, MAX_REVIEW_BODY)}\n\n…(review shortened to fit GitHub's limit)`;
+  const text = `${fitReview(review, { followUp: meta.followUp, extras }, MAX_REVIEW_BODY)}${stale ? `\n\n_Reviewed commit ${meta.base.slice(0, 7)}; the pull request has changed since._` : ""}`;
   const body = `${text}${FOOTER}`;
   const create = (comments: Review["comments"]) =>
     gh.request(`/repos/${meta.repo}/pulls/${meta.number}/reviews`, {

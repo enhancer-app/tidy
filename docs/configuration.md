@@ -20,6 +20,7 @@ Keys live only in the Worker. Change models here; change keys in `/admin`.
 | `review.max_auto_reviews`, `limits.outsider_attempts_per_day` | yes | only lower |
 | other `limits` | yes | no |
 | `protected_paths` | yes | only add |
+| `outside_fixes` | yes | yes |
 | `safe_workflows` | no | yes |
 | `security_notice` | yes | yes |
 | `agent`, `require_ruleset` | yes | no |
@@ -90,15 +91,18 @@ which makes reviews faster. Group only commands that do not write the same files
 ## Fixes from outside issues
 
 ```yaml
+outside_fixes: approve             # or auto
 safe_workflows: [renovate-dist.yml]
 ```
 
-When an issue thread includes text from people without write access, tidy reads the repository's
-workflows. If any of them use secrets (or `id-token: write`) and run on pull requests, or on pushes to
-tidy's `tidy/…` branches, tidy posts the patch on the issue and waits for `@tidy publish` instead of
-pushing (see [How it works](how-it-works.md#fixes-from-outside-issues)). A push workflow limited to other
-branches, such as `branches: [main]`, does not count. List workflows here that use secrets only on
-branches tidy never pushes, such as one limited to `renovate/` branches.
+When an issue thread includes text from people without write access, tidy posts the patch on the issue and
+waits for `@tidy publish` instead of pushing (see [How it works](how-it-works.md#fixes-from-outside-issues)).
+
+With `outside_fixes: auto` it waits only when a workflow uses secrets or a token with write access and runs
+on pull requests or on tidy's `tidy/…` branches. A push workflow limited to other branches, such as
+`branches: [main]`, does not count. A workflow without `permissions` counts as read-only, so use `auto` only
+when the repository's default `GITHUB_TOKEN` is read-only. In `safe_workflows`, list workflows that use
+secrets only on branches tidy never pushes, such as one limited to `renovate/` branches.
 
 ## Accounts and private repositories
 

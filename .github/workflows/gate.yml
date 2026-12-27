@@ -59,6 +59,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+          # A job that runs pull request code could plant a binary in the shared cache.
+          no-cache: true
       - id: gate
         env:
           TIDY_ROOT: tidy
