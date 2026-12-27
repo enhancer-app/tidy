@@ -1,6 +1,6 @@
 # Instance defaults. A repository's .github/tidy.yml (read from its default branch) may change
-# enabled, triage, routes, review, safe_workflows and security_notice, add protected_paths, and
-# lower the outsider limits. It may only pick models listed in models.allowed.
+# enabled, triage, routes, review, outside_fixes, safe_workflows and security_notice, add
+# protected_paths, and lower the outsider limits. It may only pick models listed in models.allowed.
 # See docs/configuration.md for every setting.
 
 enabled: true
@@ -74,6 +74,11 @@ limits:
   outsider_pushes_per_pr_per_day: 6  # follow-up reviews per pull request
   # Issues and pull requests tidy handles per person per day. A repository may lower this.
   outsider_attempts_per_day: 2
+
+# A fix written from an issue with text from people without write access. "approve": tidy shows the patch on
+# the issue and a maintainer opens the pull request with `@tidy publish`. "auto": it waits only when a
+# workflow would run the branch with secrets. A repository may change this.
+outside_fixes: approve
 
 # Patches touching these are rejected. A trailing slash means a directory at the repository root;
 # a bare name matches that file anywhere.

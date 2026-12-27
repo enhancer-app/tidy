@@ -10,7 +10,8 @@ tidy assumes the model can be talked into anything, and limits what it can do in
 - **The agent runs in a container** that sees the workspace, a snapshot of the thread and its result
   file. It has no GitHub token, and the runner's OIDC and artifact tokens are not passed in.
   System-level OpenCode policies deny everything the task does not need and block project
-  `opencode.json` files, which could redirect the model key.
+  `opencode.json` files, which could redirect the model key. When tidy reads a pull request, it renames the
+  `AGENTS.md` files in it, which OpenCode would follow, and gives the model the default branch's copy.
 - **Shell access is earned.** The agent gets a shell only when every author in the thread can already
   push to the repository. Otherwise it can read and edit files only.
 - **Triage cannot act.** The first model to read an issue has no tools and can only answer with a kind
@@ -19,15 +20,19 @@ tidy assumes the model can be talked into anything, and limits what it can do in
   agent never saw: no protected paths (`.github/`, `opencode.json`, `.npmrc` and more), no symlinks or
   submodules, at most 100 files and 5 MB. Patches are staged with `git apply --cached` and never run.
 - **Output is cleaned.** Mentions, images, HTML tags and links outside GitHub (including `//host` and
-  `www.` links) are removed from everything tidy posts; code is left as written. Closing keywords cannot
-  close other issues. Suggestions are fenced so their code cannot escape the block.
+  `www.` links) are removed from everything tidy posts. Code is left as written, but only where GitHub is
+  certain to show it as code; anything unclear is cleaned as text. Closing keywords cannot close other issues.
+  Text that is too long is cut before cleaning, never after. Suggestions are fenced so their code cannot escape the block.
 - **Outside input never reaches secrets unseen.** Fixes from threads with outside text wait for
-  `@tidy publish` when the repository's workflows use secrets on pull requests or on pushes to tidy's
-  branches (see [How it works](how-it-works.md#fixes-from-outside-issues)).
+  `@tidy publish` (see [How it works](how-it-works.md#fixes-from-outside-issues)). With
+  `outside_fixes: auto` they wait only when the repository's workflows use secrets or a write token on pull
+  requests or on tidy's branches. A patch too long to show in full cannot be published this way.
 - **Checks and extras have no credentials.** They run pull request code in a container without secrets
   or tokens. Their commands come from the default branch; the model only picks extra arguments, passed
   as a list. Extras run as root with network access (with only the capabilities package managers
-  need), so for outsiders' pull requests they run only when a maintainer asks with `@tidy review`.
+  need), so for outsiders' pull requests they run only when a maintainer asks with `@tidy review`, and only
+  on the commit that was the latest at that moment. tidy's own pull requests from outsiders' issues follow
+  the same rule. Links and special files in an extra's output are deleted before the upload.
   tidy attaches their files only when the pull request shows the behaviour and the base does not.
 - **Interactive planning can get its own key.** For [interactive extras](extras.md#interactive-extras) the
   model drives a live container with pull request code. Each key in `/admin` is for everything (the
@@ -42,10 +47,10 @@ tidy assumes the model can be talked into anything, and limits what it can do in
   with an empty environment. Replays for the review run in the job without credentials.
 - **Artifacts are read by ID.** Jobs read the gate's snapshot and the agent's result by the IDs their
   uploads returned, so a job that runs pull request code cannot swap them by uploading under the same
-  name.
+  name. Bun is never restored from the Actions cache, which such a job could fill.
 - **Model keys stay out of posts.** The agent cannot read `/proc`, `/sys` or `/dev`. Symlinks in the
   checked-out code that point outside the repository are removed first, so a pull request cannot reach
-  those files through a link. tidy discards any result or patch that contains a configured key, and
+  those files through a link, or through a chain of them. tidy discards any result or patch that contains a configured key, and
   `/admin` refuses key names such as `PATH` or `NODE_OPTIONS` that would change how the agent runs.
 - **Replies are arguments, not orders.** Review threads reach the model marked as untrusted, with each
   author's access. Only a maintainer's reply or a resolved thread stops tidy from repeating a finding,
@@ -66,6 +71,8 @@ tidy assumes the model can be talked into anything, and limits what it can do in
 
 ## Known limits
 
+- With `outside_fixes: auto`, a workflow without `permissions` counts as read-only. If your repository's
+  default `GITHUB_TOKEN` can write (Settings, Actions, General), set it to read-only or keep `approve`.
 - A trusted fix has a shell and the model key in the same container, so a prompt injection in a
   maintainer-written thread could leak the model key. It cannot push anything.
 - Interactive planning runs pull request code on the same runner as its model key. A container escape

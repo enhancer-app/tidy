@@ -1,6 +1,6 @@
 // Runs OpenCode inside a container that sees only the workspace, the snapshot and its output file.
 // An issue runs triage and then the chosen action in this one job, so the model key is fetched once.
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { env, notice, setOutput } from "./lib/actions";
 import { Bridge, type Live, parseSteps, type Step as PlanStep } from "./lib/bridge";
@@ -10,11 +10,11 @@ import { extraSlug } from "./lib/extras";
 import { installOpencode } from "./lib/install";
 import { type AgentTask, LIVE_DIR, LIVE_SHIM, LIVE_SOCKET, PROJECT_CONFIG, sandboxConfig } from "./lib/opencode";
 import { docker, openSession, type Run } from "./lib/sandbox";
-import { dropEscapingLinks } from "./lib/links";
+import { dropEscapingLinks, hideInstructions } from "./lib/links";
 import { buildPatch } from "./lib/patch";
 import { leaksKey, type ProviderProblem, providerProblem } from "./lib/provider";
 import { validateReview } from "./lib/review";
-import { sanitize, singleLine } from "./lib/sanitize";
+import { plainLine, sanitize } from "./lib/sanitize";
 import { unfixedComment } from "./lib/unfixed";
 import type { Meta } from "./gate";
 
@@ -136,9 +136,11 @@ function prepareSandbox(step: Step): { work: string; stash: string } {
     cpSync(join(context, "source"), work, { recursive: true, verbatimSymlinks: true });
     const removed = dropEscapingLinks(work);
     if (removed.length) console.log(`Removed ${removed.length} symlinks that point outside the repository`);
+    // A fix works on the default branch, whose AGENTS.md is the maintainers' own.
+    if (step.task !== "fix" && step.task !== "reply") hideInstructions(work);
   }
   for (const name of PROJECT_CONFIG) if (existsSync(join(work, name))) renameSync(join(work, name), join(stash, name));
-  for (const name of ["thread.md", "diff.patch", "previous.md", "review-threads.md", "review-thread.md"]) if (existsSync(join(context, name))) cpSync(join(context, name), join(sandbox, "context", name));
+  for (const name of ["thread.md", "guidelines.md", "diff.patch", "previous.md", "review-threads.md", "review-thread.md"]) if (existsSync(join(context, name))) cpSync(join(context, name), join(sandbox, "context", name));
   const checks = join(temp, "checks", "checks.md");
   if (step.task === "review") writeFileSync(join(sandbox, "context", "checks.md"), existsSync(checks) ? readFileSync(checks) : "No checks are configured.\n");
   writeFileSync(join(sandbox, "context", "prompt.md"), prompt(step));
@@ -155,7 +157,6 @@ async function runContainer(step: Step, work: string): Promise<Run> {
   const script = [
     "set -e",
     'mkdir -p "$HOME"',
-    ...(step.shell ? ["npm install --global --no-fund --no-audit --loglevel=error bun > /dev/null"] : []),
     'exec opencode run --standalone --auto -m "$MODEL" "$(cat /tidy/context/prompt.md)"',
   ].join("\n");
   const readOnly = step.task === "fix" ? "" : ":ro";
@@ -283,7 +284,7 @@ function finishFix(work: string, stash: string, value: Record<string, unknown>, 
     else console.log("Nothing in this repository can solve the issue, so tidy leaves it alone");
     return;
   }
-  let title = typeof value.title === "string" ? singleLine(value.title, 100) : "";
+  let title = typeof value.title === "string" ? plainLine(value.title, 100) : "";
   if (!TITLE.test(title)) title = `fix: ${title || `address issue #${meta.number}`}`.slice(0, 100);
   // tidy lays out the description, so every pull request reads the same way.
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 20) : []);
@@ -338,6 +339,10 @@ async function main() {
   try {
     // Downloaded side by side; docker pulls the image itself if this fails.
     await Promise.all([installOpencode(meta.config.agent.opencode, toolDir), docker(["pull", "--quiet", meta.config.agent.light_image], 5 * 60_000)]);
+    // This runner's own Bun, for fixes with a shell: installing it in the container would run a package next to the key.
+    copyFileSync(process.execPath, join(toolDir, "bun"));
+    chmodSync(join(toolDir, "bun"), 0o755);
+    symlinkSync("bun", join(toolDir, "bunx"));
     keys = (await requestCredentials(live ? "plan" : "agent")).keys ?? {};
     if (Object.keys(keys).length === 0) {
       if (live) notice("no model key in /admin is for everything or for planning, so interactive review extras were skipped");
