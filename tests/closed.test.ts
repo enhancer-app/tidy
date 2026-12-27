@@ -10,9 +10,10 @@ const realFetch = globalThis.fetch;
 const pem = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 let env: Env;
 let dispatched: Record<string, unknown>[];
+let kv: Map<string, string>;
 
 beforeEach(async () => {
-  const kv = new Map<string, string>();
+  kv = new Map<string, string>();
   const state = {
     get: async (k: string) => kv.get(k) ?? null,
     put: async (k: string, v: string) => void kv.set(k, v),
@@ -33,6 +34,7 @@ beforeEach(async () => {
       dispatched.push(JSON.parse(String(init?.body)).client_payload);
       return new Response(null, { status: 204 });
     }
+    if (/\/repos\/alice\/app\/pulls\/\d+$/.test(url)) return Response.json({ head: { sha: "c0ffee" } });
     if (url.includes("/contents/tidy.yml")) return new Response("enabled: true");
     return Response.json({ id: 1, token: "t", expires_at: new Date(Date.now() + 3_600_000).toISOString(), private: false, permission: "write" });
   }) as typeof fetch;
@@ -41,18 +43,20 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-async function send(action: string, number: number): Promise<string> {
-  const user = { login: "bob", type: "User" };
+const user = { login: "bob", type: "User" };
+const send = (action: string, number: number, extra: object = {}) =>
+  deliver("pull_request", { action, pull_request: { number, draft: false, user, head: { sha: "f00d" } }, ...extra });
+
+async function deliver(event: string, payload: object): Promise<string> {
   const body = JSON.stringify({
-    action,
     installation: { id: 9 },
     repository: { id: 5, full_name: "alice/app", private: false, owner: { login: "alice" } },
     sender: user,
-    pull_request: { number, draft: false, user },
+    ...payload,
   });
   const key = await crypto.subtle.importKey("raw", utf8("s3cret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = Buffer.from(await crypto.subtle.sign("HMAC", key, utf8(body))).toString("hex");
-  const headers = { "x-github-event": "pull_request", "x-hub-signature-256": `sha256=${signature}` };
+  const headers = { "x-github-event": event, "x-hub-signature-256": `sha256=${signature}` };
   return (await handleWebhook(new Request("https://tidy.test/webhook", { method: "POST", headers, body }), env, "https://tidy.test")).text();
 }
 
@@ -68,6 +72,17 @@ test("closing a pull request stops its review once, in the concurrency group the
 
   expect(await send("closed", 7)).toBe("ignored");
   expect(dispatched).toHaveLength(2);
+});
+
+test("a review a maintainer asks for is tied to the commit it was asked for", async () => {
+  const stored = () => JSON.parse([...kv].filter(([k]) => k.startsWith("dispatch:")).at(-1)![1]) as { head?: string };
+  await send("labeled", 7, { label: { name: "tidy:review" } });
+  expect(stored().head).toBe("f00d");
+  const comment = { id: 3, body: "@tidy review", user, author_association: "COLLABORATOR" };
+  expect(await deliver("issue_comment", { action: "created", issue: { number: 7, state: "open", pull_request: {} }, comment })).toBe("dispatched");
+  expect(stored().head).toBe("c0ffee");
+  await send("opened", 7);
+  expect(stored().head).toBeUndefined();
 });
 
 test("closing a pull request tidy did not review starts nothing", async () => {

@@ -8,6 +8,7 @@ import { canWrite, client, GitHubError, type GitHubClient } from "./lib/github";
 import { withoutCode } from "./lib/sanitize";
 import { fetchOwnChanges, fetchSource, type MergedBase } from "./lib/source";
 import { groupThreads, type InlineComment, renderThreads, replyRefusal, threadStates } from "./lib/threads";
+import { extrasRefusal } from "./lib/trust";
 import { PENDING, secretWorkflows } from "./lib/workflows";
 
 export type Task = "triage" | "review" | "thread" | "publish" | "none";
@@ -22,8 +23,10 @@ export interface Meta {
   author: { login: string; id: number };
   forceFix: boolean;
   fork: boolean;
-  /** Workflows that would run tidy's branch with secrets; non-empty means a maintainer must approve first. */
+  /** Workflows that would run tidy's branch with secrets. */
   secretWorkflows: string[];
+  /** A maintainer must read the patch and comment `@tidy publish` before tidy pushes it. */
+  needsApproval: boolean;
   /** A review of only the commits since tidy's last review; previous.md holds that review. */
   followUp: boolean;
   /** Names of the review extras whose `when` globs match this pull request. */
@@ -104,6 +107,18 @@ async function mergedBase(gh: GitHubClient, repo: string, branch: string, previo
     // The review then also covers what the merge brought in.
     if (error instanceof GitHubError && error.status === 404) return null;
     throw error;
+  }
+}
+
+/** The maintainers' guidelines. The pull request's own copy is just code to review, and its author picks the base. */
+async function writeGuidelines(gh: GitHubClient, repo: string, branch: string): Promise<void> {
+  for (const name of ["AGENTS.md", "CONTRIBUTING.md"]) {
+    try {
+      const text = await gh.request<string>(`/repos/${repo}/contents/${name}?ref=${encodeURIComponent(branch)}`, { accept: "application/vnd.github.raw" });
+      return writeFileSync(join(out, "guidelines.md"), text.slice(0, 50_000));
+    } catch (error) {
+      if (!(error instanceof GitHubError && error.status === 404)) throw error;
+    }
   }
 }
 
@@ -227,6 +242,7 @@ async function main() {
     if (refused || !current) stop(refused ?? "tidy did not start this thread");
     await addRoles(current.replies.map((r) => r.user?.login ?? ""));
     const pr = await gh.request<{ title: string; body: string | null; user: User; head: { sha: string } }>(`/repos/${repo}/pulls/${target.number}`);
+    await writeGuidelines(gh, repo, info.default_branch);
     writeFileSync(join(out, "review-thread.md"), renderThreads([current], bot, role));
     let diff: string;
     try {
@@ -260,6 +276,7 @@ async function main() {
       body: string | null;
       draft: boolean;
       user: User;
+      labels: { name: string }[];
       head: { sha: string; repo: { full_name: string } | null };
       base: { ref: string };
     }>(`/repos/${repo}/pulls/${target.number}`);
@@ -269,6 +286,7 @@ async function main() {
     const authorIsMaintainer = roles.get(pr.user.login) === "maintainer";
     if (!asked && !authorIsMaintainer) await checkLimit(gh, repo, "pr", pr.user.login, config);
     fork = pr.head.repo?.full_name !== repo;
+    await writeGuidelines(gh, repo, info.default_branch);
     const inline = await gh.paginate<InlineComment>(`/repos/${repo}/pulls/${target.number}/comments`, 1000);
     await addRoles(inline.map((c) => c.user?.login ?? ""));
     const threads = groupThreads(inline, await threadStates(gh, repo, target.number, notice));
@@ -330,9 +348,11 @@ async function main() {
     writeDiff(diff);
     const changed = [...diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)].flatMap((m) => [m[1]!, m[2]!]);
     // Extras run as root with network access, so outsiders' code only gets them when a maintainer asks.
-    const extrasAllowed = authorIsMaintainer || asked;
-    if (!extrasAllowed && config.review.extras.length) notice("review extras are skipped for pull requests from people without write access");
-    if (extrasAllowed) extras = config.review.extras.filter((extra) => changed.some((file) => extra.when.some((glob) => matchesGlob(file, glob)))).map((e) => e.name);
+    const refused = extrasRefusal({
+      author: pr.user.login, bot, maintainer: authorIsMaintainer, labels: pr.labels.map((l) => l.name), asked, askedSha: target.head, headSha: pr.head.sha,
+    });
+    if (refused && config.review.extras.length) notice(refused);
+    if (!refused) extras = config.review.extras.filter((extra) => changed.some((file) => extra.when.some((glob) => matchesGlob(file, glob)))).map((e) => e.name);
     // Extras run on the base too, for a before and after. The merge base keeps unrelated newer commits out of Before.
     if (extras.length) {
       const compare = await gh
@@ -354,6 +374,7 @@ async function main() {
     forceFix,
     fork,
     secretWorkflows: risky,
+    needsApproval: !trusted && (config.outside_fixes === "approve" || risky.length > 0),
     extras,
     extrasBase,
     followUp,

@@ -115,10 +115,11 @@ Pull requests from tidy are branches in your repository, so your CI runs on them
 branches, including any secrets it uses. That is fine for ordinary CI, but a fix written from an
 outsider's issue could be steered into code that leaks those secrets.
 
-So when an issue thread includes text from people without write access, tidy reads your workflows first.
-If none of them use secrets on pull requests or on pushes to tidy's branches, it opens the pull request
-right away, with a
-`tidy: untrusted` label and a warning. If some do, it posts the patch as a comment instead, and a
-maintainer opens the pull request by commenting `@tidy publish`. The comment pins the patch by its hash,
-so only what you read gets published. Workflows listed in
-[`safe_workflows`](configuration.md#fixes-from-outside-issues) are not counted.
+So when an issue thread includes text from people without write access, tidy posts the patch as a comment,
+and a maintainer opens the pull request by commenting `@tidy publish`. The comment pins the patch by its
+hash, so only what you read gets published. The pull request gets a `tidy: untrusted` label and a warning.
+A patch over 50,000 characters does not fit in the comment, so `@tidy publish` does not work for it; the
+comment links to the run, where you can download it.
+
+With [`outside_fixes: auto`](configuration.md#fixes-from-outside-issues) tidy reads your workflows first and
+opens the pull request right away when none of them would give the change secrets or a write token.

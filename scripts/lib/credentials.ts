@@ -13,6 +13,8 @@ export interface Target {
   follow_up?: boolean;
   /** A maintainer asked for this review with the tidy:review label. */
   requested?: boolean;
+  /** The pull request's head commit when a maintainer asked for this review. */
+  head?: string;
 }
 
 export interface Credentials {

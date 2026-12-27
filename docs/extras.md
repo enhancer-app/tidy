@@ -40,7 +40,8 @@ Any other combination, such as `0` on both sides, means the demo does not show t
 says so and attaches no files, so two identical GIFs are never presented as a before and after.
 
 Extras run on pull requests from maintainers. For pull requests from people without write access they
-run only when a maintainer comments `@tidy review`, because they run the pull request's code as root.
+run only when a maintainer comments `@tidy review`, because they run the pull request's code as root. If
+the author pushes another commit before that review starts, tidy skips the extras, so ask again.
 
 Files must be GIF, PNG, JPEG, WebP, MP4 or WebM, with names made of letters, digits, `.`, `_` and `-`;
 other files are skipped. Each file can be up to 2 MB, and a review takes at most 8 files and 10 MB in
