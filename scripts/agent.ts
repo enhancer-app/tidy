@@ -15,6 +15,7 @@ import { buildPatch } from "./lib/patch";
 import { leaksKey, type ProviderProblem, providerProblem } from "./lib/provider";
 import { validateReview } from "./lib/review";
 import { sanitize, singleLine } from "./lib/sanitize";
+import { unfixedComment } from "./lib/unfixed";
 import type { Meta } from "./gate";
 
 const TITLE = /^(feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)(\([^\r\n)]{1,40}\))?!?: \S.{0,90}$/;
@@ -277,8 +278,10 @@ function finishFix(work: string, stash: string, value: Record<string, unknown>, 
     if (existsSync(join(stash, name))) renameSync(join(stash, name), join(work, name));
   }
   if (value.implementation !== "prepared") {
-    const reason = typeof value.reason === "string" && value.reason.trim() ? value.reason : "tidy could not prepare a fix for this issue.";
-    return comment(`${reason}\n\n<sub>tidy did not change any files.</sub>`);
+    const text = unfixedComment(value, meta.forceFix);
+    if (text) comment(text);
+    else console.log("Nothing in this repository can solve the issue, so tidy leaves it alone");
+    return;
   }
   let title = typeof value.title === "string" ? singleLine(value.title, 100) : "";
   if (!TITLE.test(title)) title = `fix: ${title || `address issue #${meta.number}`}`.slice(0, 100);
